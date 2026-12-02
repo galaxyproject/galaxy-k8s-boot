@@ -456,6 +456,8 @@ jobs:
           scheduling:
             require:
               - interactive
+        toolshed.g2.bx.psu.edu/repos/goeckslab/image_learner/image_learner/.*:
+          gpus: 1
         # TPV matches dynamic tools by type and UUID, not their authored ID.
         "user_defined-.*":
           params:
