@@ -578,30 +578,18 @@ webHandlers:
       memory: 3.5G
   gunicorn:
     timeout: 900             # 15 minutes!
-  startupProbe:
-    initialDelaySeconds: 60
-    periodSeconds: 10
-    failureThreshold: 120    # 120 * 10 = 20 minutes!
 
 workflowHandlers:
   resources:
     requests:
       cpu: 100m
       memory: 1.25G
-  startupProbe:
-    initialDelaySeconds: 60
-    periodSeconds: 10
-    failureThreshold: 120
 
 jobHandlers:
   resources:
     requests:
       cpu: 325m
       memory: 1.9G
-  startupProbe:
-    initialDelaySeconds: 60
-    periodSeconds: 10
-    failureThreshold: 120
 
 nginx:
   resources:
