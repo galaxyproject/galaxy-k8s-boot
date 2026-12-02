@@ -104,6 +104,18 @@ configs:
       # "no such table: gxitproxy". Pin it to the shared volume.
       interactivetools_map: /galaxy/server/database/interactivetools_map.sqlite
       tus_upload_store: /galaxy/server/database/tmp/tus_upload_store
+      # The full tool panel minus the unmaintained EBI scanpy/sceasy wrappers,
+      # superseded by the iuc ones. Hidden rather than uninstalled: they stay
+      # runnable, so existing workflows keep working. Patterns are anchored at
+      # the start of the tool id (re.match), hence the leading `.*`.
+      panel_views:
+        - id: anvil
+          name: AnVIL
+          type: generic
+          excludes:
+            - tool_id_regex: '.*/repos/ebi-gxa/scanpy_'
+            - tool_id_regex: '.*/repos/ebi-gxa/sceasy_convert/'
+      default_panel_view: anvil
       # The URL linked by the "Galaxy/brand" text
       logo_url: https://anvil.terra.bio/#workspaces
       # The brand image source
