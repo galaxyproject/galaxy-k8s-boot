@@ -197,7 +197,7 @@ ingress_tls_client_verify_depth: 1
 use_local_chart: false
 galaxy_prefix: "/galaxy"
 galaxy_chart: cloudve/galaxy
-galaxy_chart_version: "6.8.9"
+galaxy_chart_version: "6.9.0"
 galaxy_deps_chart: cloudve/galaxy-deps
 galaxy_deps_version: "1.2.0"
 
