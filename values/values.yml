@@ -440,6 +440,9 @@ jobs:
             docker_enabled: "true"
             cores: "{cores}"
             mem: "{mem}"
+            # Without the fallback an unset gpus renders as "None", which the
+            # runner rejects as non-numeric and fails the job.
+            gpus: "{gpus or 0}"
             job_id_prefix: galaxy-batch
       tools:
         # Pin every interactive tool to the k8s destination: it is the only one that
@@ -486,8 +489,9 @@ jobs:
               if: bool((resource_params or {}).get("mem"))
               mem: resource_params["mem"]
             - id: job_resource_gpus
-              if: bool((resource_params or {}).get("gpus"))
-              gpus: resource_params["gpus"]
+              # Unlike the integer fields, 0 is a choice here: no GPU.
+              if: (resource_params or {}).get("gpus") not in (None, "")
+              gpus: int(resource_params["gpus"])
 
 # Prepended to the startup command of every Galaxy pod, so the limit is
 # inherited by the Galaxy process and everything it forks.
@@ -549,7 +553,13 @@ extraFileMappings:
     content: |
       <parameters>
         <param label="Processors" name="processors" type="integer" optional="true" min="1" max="64" value="" help="Number of processing cores, 'ppn' value (1-64). Leave blank to use default value." />
-        <param label="GPUs" name="gpus" type="integer" optional="true" min="0" max="8" value="" help="Number of GPUs, value (0-8). Leave blank to use default value." />
+        <param label="GPUs" name="gpus" type="select" optional="true" help="Number of NVIDIA L4 GPUs. GCP offers L4 machines with 1, 2, 4 or 8. Leave blank to use default value.">
+          <option value="0">None</option>
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="4">4</option>
+          <option value="8">8</option>
+        </param>
         <param label="Memory" name="mem" type="integer" optional="true" min="1" max="1024" value="" help="Memory size in gigabytes, 'pmem' value (1-1024). Leave blank to use default value." />
         <param label="Wall Time" name="walltime" type="text" value="" help="Maximum run time, e.g. 90m, 24h or 2d. Leave blank for the default (24h).">
           <validator type="regex" message="Use a number with a unit suffix: s, m, h or d (e.g. 24h)">^\s*([0-9]+(\.[0-9]+)?\s*[smhd])?\s*$</validator>
