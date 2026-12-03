@@ -399,6 +399,9 @@ jobs:
         k8s:
           max_accepted_cores: 1
           max_accepted_mem: 4
+          # Kubernetes jobs cannot get a GPU here, so a GPU request must go to
+          # GCP Batch even when its cores and memory would fit on the head node.
+          max_accepted_gpus: 0
           params:
             # The chart requests a full core per job core, but the head node only
             # keeps about one CPU free for Kubernetes jobs once the control plane
