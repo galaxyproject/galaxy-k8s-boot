@@ -96,6 +96,7 @@ write_files:
 
       # Optional override of the Batch VM image name; empty -> the role default.
       GCP_BATCH_VM_IMAGE=$(curl -s -f "http://metadata.google.internal/computeMetadata/v1/instance/attributes/gcp_batch_vm_image" -H "Metadata-Flavor: Google" 2>/dev/null || echo "")
+      GCP_BATCH_GPU_VM_IMAGE=$(curl -s -f "http://metadata.google.internal/computeMetadata/v1/instance/attributes/gcp_batch_gpu_vm_image" -H "Metadata-Flavor: Google" 2>/dev/null || echo "")
 
       # VPC network / subnet the Batch VMs join. Leonardo injects these so Batch VMs
       # land in the same project VPC as the Galaxy VM and can reach NFS. Empty -> the
@@ -151,6 +152,9 @@ write_files:
       # Only override the Batch VM image when set; empty leaves the role default.
       if [ -n "${GCP_BATCH_VM_IMAGE}" ]; then
           PULL_ARGS+=(--extra-vars "gcp_batch_vm_image=${GCP_BATCH_VM_IMAGE}")
+      fi
+      if [ -n "${GCP_BATCH_GPU_VM_IMAGE}" ]; then
+          PULL_ARGS+=(--extra-vars "gcp_batch_gpu_vm_image=${GCP_BATCH_GPU_VM_IMAGE}")
       fi
 
       if [ "$RESTORE_GALAXY" = "true" ]; then

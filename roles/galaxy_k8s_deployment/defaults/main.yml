@@ -264,6 +264,9 @@ enable_gcp_batch: true
 gcp_project_id: ""
 # Name of the custom Batch VM image (CVMFS pre-configured).
 gcp_batch_vm_image: "galaxy-k8s-boot-v2026-10-15"
+# Batch VM image for GPU jobs (the gcp_batch_gpu TPV destination): NVIDIA driver and
+# container toolkit pre-installed. Hosted in gcp_batch_vm_image_project.
+gcp_batch_gpu_vm_image: "galaxy-k8s-boot-gpu-debian12-v2026-07-09"
 # Project that HOSTS the golden Batch VM image. Distinct from gcp_project_id (where the
 # job runs): the image is published centrally in anvil-and-terra-development and shared
 # with allAuthenticatedUsers (roles/compute.imageUser), so any project's Batch VMs can use
