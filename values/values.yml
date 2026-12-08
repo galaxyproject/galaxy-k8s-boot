@@ -434,7 +434,9 @@ jobs:
               - small-job
         gcp_batch:
           runner: gcp_batch
-          rules:
+          # GPU jobs go to gcp_batch_gpu, whose VM image can run GPU containers.
+          max_accepted_gpus: 0
+          rules: &batch_spend_guard
             - id: rainstone_batch_spend_guard
               if: "True"
               execute: |
@@ -456,6 +458,25 @@ jobs:
             # runner rejects as non-numeric and fails the job.
             gpus: "{gpus or 0}"
             job_id_prefix: galaxy-batch
+        gcp_batch_gpu:
+          runner: gcp_batch
+          min_accepted_gpus: 1
+          rules: *batch_spend_guard
+          scheduling:
+            accept:
+              - docker
+              - tool_type_user_defined
+          params:
+            docker_enabled: "true"
+            cores: "{cores}"
+            mem: "{mem}"
+            gpus: "{gpus}"
+            job_id_prefix: galaxy-gpu
+            # custom_vm_image is injected by the playbook from
+            # gcp_batch_gpu_vm_image. The default Batch image lacks the NVIDIA
+            # Container Toolkit, so `docker run --gpus all` fails there even
+            # after Batch installs the driver; the GPU image has both built in.
+            install_gpu_drivers: false
       tools:
         # Pin every interactive tool to the k8s destination: it is the only one that
         # can create the Service + Ingress an IT needs (it carries the `interactive`
@@ -474,6 +495,8 @@ jobs:
           scheduling:
             require:
               - interactive
+        toolshed.g2.bx.psu.edu/repos/goeckslab/image_learner/image_learner/.*:
+          gpus: 1
         # TPV matches dynamic tools by type and UUID, not their authored ID.
         "user_defined-.*":
           params:
