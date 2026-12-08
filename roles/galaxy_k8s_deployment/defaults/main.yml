@@ -104,6 +104,30 @@ require_mounted_storage: true
 setup_cert_manager: false
 cert_manager_version: "v1.20.0"
 
+# HTTPS / TLS Configuration (Let's Encrypt via cert-manager)
+# When galaxy_hostname is set, Galaxy is served over HTTPS at that FQDN: the Galaxy
+# ingress gets the host + a TLS block (secret tls_secret_name), and a Let's Encrypt
+# ClusterIssuer is created so cert-manager provisions/renews the cert via an HTTP-01
+# challenge. Requires DNS for galaxy_hostname -> the VM's public IP (use a reserved
+# static IP), ports 80/443 reachable, and cert-manager (auto-installed when
+# galaxy_hostname is set). Empty -> plain HTTP on the VM IP (unchanged default).
+galaxy_hostname: ""
+# ACME account email (Let's Encrypt expiry/renewal notices). Required when
+# galaxy_hostname is set.
+acme_email: ""
+letsencrypt_issuer_name: "letsencrypt-prod"
+# Let's Encrypt ACME directory. Production issues browser-trusted certs but is
+# rate-limited (~5 duplicate failures/domain/week); switch to the staging URL
+# (https://acme-staging-v02.api.letsencrypt.org/directory) to dry-run the flow.
+letsencrypt_server: "https://acme-v02.api.letsencrypt.org/directory"
+tls_secret_name: "galaxy-tls"
+# URL the playbook uses to reach Galaxy from the VM itself (quota, UDT grant,
+# Rainstone control). ingress-nginx runs with hostNetwork, so plain http on
+# 127.0.0.1 works while the Galaxy Ingress has no host. Once galaxy_hostname is
+# set the Ingress only answers for that Host and redirects http to https, so
+# talk to the public HTTPS URL instead (the VM can reach its own external IP).
+galaxy_api_url: "{{ ('https://' ~ galaxy_hostname) if (galaxy_hostname | default('') | length > 0) else 'http://127.0.0.1' }}{{ galaxy_prefix | regex_replace('/$', '') }}"
+
 # CNPG Skip-Initdb Plugin Configuration
 # Enable this to allow PostgreSQL to reuse existing data directories
 # Requires: cert-manager installed in the cluster
@@ -173,9 +197,9 @@ ingress_tls_client_verify_depth: 1
 use_local_chart: false
 galaxy_prefix: "/galaxy"
 galaxy_chart: cloudve/galaxy
-galaxy_chart_version: "6.8.8"
+galaxy_chart_version: "6.8.9"
 galaxy_deps_chart: cloudve/galaxy-deps
-galaxy_deps_version: "1.1.1"
+galaxy_deps_version: "1.2.0"
 
 # Galaxy Helm values files configuration
 # Supports multiple values files that will be merged in order
@@ -206,8 +230,9 @@ galaxy_user_quota_name: "vm-disk-quota"
 
 galaxy_db_password: "galaxydbpassword"
 galaxy_user: "default-user@galaxyproject.org"
-# Grant the configured user Custom Tool Execution permission on single-user
-# instances. This API setup also runs on upgrades and restored databases.
+# Grant Galaxy's single_user the Custom Tool Creation and Custom Tool Execution
+# roles on single-user instances. This API setup also runs on upgrades and
+# restored databases.
 galaxy_grant_user_defined_tool_permissions: true
 galaxy_bootstrap_api_key: "galaxypassword"
 # Public HTTPS URL Galaxy uses to build absolute links (history exports, API
@@ -238,7 +263,10 @@ enable_gcp_batch: true
 # so the value is NOT hardcoded in values/values.yml.
 gcp_project_id: ""
 # Name of the custom Batch VM image (CVMFS pre-configured).
-gcp_batch_vm_image: "galaxy-k8s-boot-v2026-06-30"
+gcp_batch_vm_image: "galaxy-k8s-boot-v2026-10-15"
+# Batch VM image for GPU jobs (the gcp_batch_gpu TPV destination): NVIDIA driver and
+# container toolkit pre-installed. Hosted in gcp_batch_vm_image_project.
+gcp_batch_gpu_vm_image: "galaxy-k8s-boot-gpu-debian12-v2026-07-09"
 # Project that HOSTS the golden Batch VM image. Distinct from gcp_project_id (where the
 # job runs): the image is published centrally in anvil-and-terra-development and shared
 # with allAuthenticatedUsers (roles/compute.imageUser), so any project's Batch VMs can use
@@ -268,7 +296,7 @@ terra_api_url: ""
 # Pulsar Application Configuration
 pulsar_chart: cloudve/pulsar
 pulsar_chart_version: "0.2.0"
-pulsar_deps_version: "1.1.1"
+pulsar_deps_version: "1.2.0"
 pulsar_api_key: ""
 
 # Galaxy K8s Monitor Configuration
@@ -288,7 +316,7 @@ monitor_base_path: "{{ galaxy_prefix | regex_replace('/$', '') }}/monitor"
 # Galaxy's namespace and linked from its masthead. It reads Galaxy's database
 # with Galaxy's own application credential and changes nothing in Galaxy.
 rainstone_chart: cloudve/rainstone
-rainstone_chart_version: "0.3.0"
+rainstone_chart_version: "0.5.0"
 # Behind Galaxy's prefix, for the same reason as monitor_base_path.
 rainstone_base_path: "{{ galaxy_prefix | regex_replace('/$', '') }}/costs"
 # Rainstone's instance identity. Keep it stable for a given Galaxy: a new slug

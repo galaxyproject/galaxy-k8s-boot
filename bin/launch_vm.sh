@@ -16,10 +16,10 @@ GALAXY_CHART="cloudve/galaxy"
 # bump it. Setting a value here (or via --galaxy-chart-version) overrides it.
 GALAXY_CHART_VERSION=""
 GALAXY_DEPS_CHART="cloudve/galaxy-deps"
-GALAXY_DEPS_VERSION="1.1.1"
+GALAXY_DEPS_VERSION="1.2.0"
 GIT_BRANCH="anvil"
 GIT_REPO="https://github.com/galaxyproject/galaxy-k8s-boot.git"
-MACHINE_IMAGE="galaxy-k8s-boot-v2026-06-30"
+MACHINE_IMAGE="galaxy-k8s-boot-v2026-10-15"
 MACHINE_TYPE="t2d-standard-4"
 PROJECT="anvil-and-terra-development"
 VM_USER="debian"
@@ -37,6 +37,13 @@ GCP_PROJECT_ID=""
 # specific run via the GCP billing export's own labels field instead of
 # inferring it from a VM's creation-time window.
 LABELS=""
+# HTTPS: when GALAXY_HOSTNAME is set, Galaxy is served over TLS at that FQDN via a
+# Let's Encrypt cert (cert-manager). ADDRESS attaches a reserved GCP static IP (name
+# or IP) so the VM's public IP matches the hostname's DNS record. ACME_EMAIL is the
+# Let's Encrypt account email (required when a hostname is set).
+GALAXY_HOSTNAME=""
+ADDRESS=""
+ACME_EMAIL=""
 
 # Parse command line arguments
 DISK_NAME=""
@@ -76,6 +83,7 @@ Options:
   -r, --git-repo REPO               Git repository URL (default: $GIT_REPO)
   -s, --disk-size SIZE              Size of NFS persistent disk (default: $DISK_SIZE)
   -z, --zone ZONE                   GCP zone (default: $ZONE)
+  --boot-disk-size SIZE             Size of VM boot disk (default: $BOOT_DISK_SIZE)
   --galaxy-chart CHART              Galaxy Helm chart location (default: $GALAXY_CHART)
   --galaxy-chart-version VERSION    Galaxy Helm chart version (default: role default)
   --galaxy-deps-chart CHART         Galaxy dependencies chart location (default: $GALAXY_DEPS_CHART)
@@ -86,6 +94,16 @@ Options:
                                     galaxy_import_profile role default (can be specified multiple
                                     times). Use --profile '' to disable post-install imports.
   --restore-galaxy                  Auto-detect and restore Galaxy from existing data
+  --hostname FQDN                   Serve Galaxy over HTTPS at this hostname. Issues a
+                                    Let's Encrypt cert via cert-manager (HTTP-01), so
+                                    the FQDN's DNS must resolve to the VM's public IP
+                                    and ports 80/443 must be open. Requires --acme-email.
+                                    Pair with --address for a stable IP.
+  --address NAME|IP                 Attach a reserved GCP static external IP (address
+                                    name or IP) instead of an ephemeral one. Must be in
+                                    the same region as --zone.
+  --acme-email EMAIL                Let's Encrypt account email (expiry/renewal
+                                    notices). Required with --hostname.
   -h, --help, help                  Show this help message
 
 Examples:
@@ -93,7 +111,7 @@ Examples:
   $0 -k "ssh-rsa AAAAB3..." my-galaxy-vm
 
   # Launch VM with specific machine image
-  $0 -k "ssh-rsa AAAAB3..." -i galaxy-k8s-boot-v2026-06-30 my-galaxy-vm
+  $0 -k "ssh-rsa AAAAB3..." -i galaxy-k8s-boot-v2026-10-15 my-galaxy-vm
 
   # Launch VM with specific disk names
   $0 -k "ssh-rsa AAAAB3..." -d galaxy-shared-disk --postgres-disk galaxy-postgres-disk my-galaxy-vm
@@ -199,6 +217,10 @@ while [[ $# -gt 0 ]]; do
             DISK_SIZE="$2"
             shift 2
             ;;
+        --boot-disk-size)
+            BOOT_DISK_SIZE="$2"
+            shift 2
+            ;;
         -u|--user)
             VM_USER="$2"
             shift 2
@@ -229,6 +251,18 @@ while [[ $# -gt 0 ]]; do
             ;;
         --labels)
             LABELS="$2"
+            shift 2
+            ;;
+        --hostname)
+            GALAXY_HOSTNAME="$2"
+            shift 2
+            ;;
+        --address)
+            ADDRESS="$2"
+            shift 2
+            ;;
+        --acme-email)
+            ACME_EMAIL="$2"
             shift 2
             ;;
         -h|--help|help)
@@ -296,6 +330,7 @@ echo "Project: $PROJECT"
 echo "Zone: $ZONE"
 echo "Machine Type: $MACHINE_TYPE"
 echo "Machine Image: $MACHINE_IMAGE"
+echo "Boot Disk Size: $BOOT_DISK_SIZE"
 echo "Galaxy Chart Version: ${GALAXY_CHART_VERSION:-(role default)}"
 echo "Galaxy Deps Version: $GALAXY_DEPS_VERSION"
 echo "Galaxy Values Files: ${GALAXY_VALUES_FILES[@]}"
@@ -354,6 +389,20 @@ if [ "$EPHEMERAL_ONLY" = false ]; then
     fi
 else
     echo "ℹ Using ephemeral storage only (no persistent disks)."
+fi
+
+# HTTPS requires an ACME account email for the Let's Encrypt certificate.
+if [ -n "$GALAXY_HOSTNAME" ] && [ -z "$ACME_EMAIL" ]; then
+    echo "Error: --hostname '$GALAXY_HOSTNAME' requires --acme-email (Let's Encrypt account email)"
+    usage
+    exit 1
+fi
+if [ -n "$ADDRESS" ]; then
+    echo "Static IP: $ADDRESS"
+fi
+if [ -n "$GALAXY_HOSTNAME" ]; then
+    echo "HTTPS Hostname: $GALAXY_HOSTNAME (Let's Encrypt, ACME email $ACME_EMAIL)"
+    echo "ℹ Ensure DNS for $GALAXY_HOSTNAME resolves to the VM's public IP and 80/443 are open."
 fi
 
 # Generate custom user_data.sh with values baked in
@@ -490,6 +539,14 @@ cat >> "$TEMP_USER_DATA" << EOF
     RESTORE_GALAXY="${RESTORE_GALAXY}"
     REQUIRE_MOUNTED_STORAGE="${REQUIRE_MOUNTED_STORAGE}"
     GCP_PROJECT_ID="${GCP_PROJECT_ID}"
+    GALAXY_HOSTNAME="${GALAXY_HOSTNAME}"
+    ACME_EMAIL="${ACME_EMAIL}"
+    # Include the HTTPS hostname in the RKE2 API cert SANs when one is set.
+    if [ -n "\${GALAXY_HOSTNAME}" ]; then
+      RKE2_SANS="[\"\${HOST_IP}\",\"\${GALAXY_HOSTNAME}\"]"
+    else
+      RKE2_SANS="[\"\${HOST_IP}\"]"
+    fi
 EOF
 
 cat >> "$TEMP_USER_DATA" << 'EOF'
@@ -502,7 +559,7 @@ cat >> "$TEMP_USER_DATA" << 'EOF'
     [all:vars]
     ansible_user="PLACEHOLDER_VM_USER"
     rke2_token="defaultSecret12345"
-    rke2_additional_sans=["${HOST_IP}"]
+    rke2_additional_sans=${RKE2_SANS}
     rke2_debug=true
     nfs_size="${PV_SIZE}"
     galaxy_persistence_size="${PV_SIZE}"
@@ -511,6 +568,8 @@ cat >> "$TEMP_USER_DATA" << 'EOF'
     galaxy_bootstrap_api_key="galaxypassword"
     restore_galaxy=$RESTORE_GALAXY
     require_mounted_storage=$REQUIRE_MOUNTED_STORAGE
+    galaxy_hostname="${GALAXY_HOSTNAME}"
+    acme_email="${ACME_EMAIL}"
     INVEOF
 
     echo "[`date`] - NFS storage size for Galaxy: ${PV_SIZE}"
@@ -591,6 +650,13 @@ GCLOUD_CMD=(
 
 if [ -n "$LABELS" ]; then
     GCLOUD_CMD+=(--labels="$LABELS")
+fi
+
+# Attach a reserved static external IP so the VM's public IP matches the hostname's
+# DNS record (required for HTTPS). Accepts an address name or a literal IP; a named
+# regional address must be in the same region as --zone.
+if [ -n "$ADDRESS" ]; then
+    GCLOUD_CMD+=(--address="$ADDRESS")
 fi
 
 # Add disk flags if not ephemeral only

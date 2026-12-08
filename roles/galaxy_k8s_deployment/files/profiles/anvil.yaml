@@ -1,8 +1,12 @@
 postInstallJob:
   enabled: true
+  # Fallback for multiuser imports; the playbook uses Galaxy's configured
+  # single_user instead on single-user deployments.
   galaxyUser: "default-user@galaxyproject.org"
+  image: quay.io/galaxyproject/abm:2.15.0
   bootstrapConfig: |
-    version: 1
+    terra:
+      bootstrap: galaxy-bootstrap
     datasets:
       "rnaseq-de":
         - "https://zenodo.org/records/13987631/files/Saccharomyces_cerevisiae.R64-1-1.113.gtf"

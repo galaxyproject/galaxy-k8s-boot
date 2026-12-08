@@ -8,7 +8,7 @@ terra:
 
 image:
   repository: quay.io/galaxyproject/galaxy-min
-  tag: "26.1-auto"
+  tag: "26.2-auto"
 
 ingress:
   enabled: true
@@ -43,10 +43,19 @@ cvmfs:
     logVerbosityLevel: 5
 
 postgresql:
+  resources:
+    requests:
+      cpu: 150m
+      memory: 600M
   persistence:
     storageClass: postgres-storage
 
 rabbitmq:
+  extraSpec:
+    resources:
+      requests:
+        cpu: 25m
+        memory: 256Mi
   persistence:
     storageClassName: blockstorage
 
@@ -55,7 +64,58 @@ configs:
     galaxy:
       enable_beta_gdpr: true
       enable_beta_tool_formats: true
+      # Images a user-defined tool may name in its `container` field (Galaxy
+      # 26.2, PR 24635). The default allows only quay.io/biocontainers/*; the
+      # Jupyter stacks are added so notebooks can be run as user-defined tools.
+      # A trailing /* allows a namespace, a bare image allows every tag, and
+      # an image with a tag allows that tag only.
+      user_defined_tool_allowed_containers:
+        - quay.io/biocontainers/*
+        - quay.io/jupyter/*
+      # Interactive Tools (ITs), PATH-BASED. Galaxy is IT-ready by default; the
+      # playbook installs no IT. Admins install them from the ToolShed (for example
+      # interactive_tool_vscode, Visual Studio Code in the browser) or pick them up
+      # from CVMFS, and they run as Kubernetes pods. Opt out with
+      # mixins/no-interactive-tools.yml.
+      #
+      # Path-based means every session is served under Galaxy's own host and prefix,
+      #   https://<galaxy host><galaxy_prefix>/its/ep/<id>/<token>/
+      # so no per-session hostname, wildcard DNS or wildcard certificate is needed.
+      # That is the only layout that works behind Leonardo on Terra, where Galaxy
+      # lives at a long path under a shared proxy host. Domain-based ITs
+      # (requires_domain="True") are not supported here.
+      interactivetools_enable: true
+      # EMPTY on purpose. The Kubernetes runner builds every IT Ingress with
+      # `host: <interactivetools_proxy_host>`; the chart defaults it to the ingress
+      # host, which this deployment leaves unset, so it renders as "localhost" and
+      # the IT Ingress never matches a real request. An empty host matches every
+      # host, like Galaxy's own Ingress here, and makes Galaxy hand the browser a
+      # RELATIVE IT URL (the request host is reused), which is what a proxied
+      # deployment needs: the Leonardo host and prefix are preserved. When
+      # galaxy_hostname is set, the playbook's inline TLS values override this with
+      # the hostname, because ingress-nginx routes by Host before path.
+      interactivetools_proxy_host: ""
+      # interactivetools_base_path is left to the chart: it tracks the ingress path,
+      # which the playbook sets to galaxy_prefix.
+      #
+      # The chart default is a RELATIVE path, which Galaxy resolves against the
+      # pod-local server root rather than the shared data dir. The web and job
+      # handlers then keep separate map files and stopping an IT fails with
+      # "no such table: gxitproxy". Pin it to the shared volume.
+      interactivetools_map: /galaxy/server/database/interactivetools_map.sqlite
       tus_upload_store: /galaxy/server/database/tmp/tus_upload_store
+      # The full tool panel minus the unmaintained EBI scanpy/sceasy wrappers,
+      # superseded by the iuc ones. Hidden rather than uninstalled: they stay
+      # runnable, so existing workflows keep working. Patterns are anchored at
+      # the start of the tool id (re.match), hence the leading `.*`.
+      panel_views:
+        - id: anvil
+          name: AnVIL
+          type: generic
+          excludes:
+            - tool_id_regex: '.*/repos/ebi-gxa/scanpy_'
+            - tool_id_regex: '.*/repos/ebi-gxa/sceasy_convert/'
+      default_panel_view: anvil
       # The URL linked by the "Galaxy/brand" text
       logo_url: https://anvil.terra.bio/#workspaces
       # The brand image source
@@ -63,6 +123,7 @@ configs:
       # The custom brand image source
       logo_src_secondary: /static/images/anvil-project-logo-white.png
       enable_quotas: true
+      enable_notification_system: true
       single_user: default-user@galaxyproject.org
       admin_users: default-user@galaxyproject.org
       # Retry stat'ing job outputs before giving up: outputs written by a remote
@@ -88,8 +149,24 @@ configs:
       # Galaxy prefix, so a bare URL typed into the address bar arrives
       # without the headers the route requires.
       webhooks_dir: "config/plugins/webhooks,/galaxy/server/config/plugins/webhooks-custom"
+      job_resource_params_file: "/galaxy/server/config/job_resource_params_conf.xml"
   job_conf.yml:
     runners:
+      k8s:
+        k8s_fs_group_change_policy: OnRootMismatch
+        # Interactive tools: no per-IT TLS block, ingress-nginx already serves 443
+        # for every host with the controller's default certificate (the
+        # Leonardo-injected pair when present). With the chart default (true) and
+        # no TLS secret the runner would emit a tls entry with an empty host and an
+        # empty secret name.
+        k8s_interactivetools_use_ssl: false
+        # The chart copies Galaxy's ingress annotations onto every IT Ingress,
+        # including cert-manager's cluster-issuer. Replace them with the long
+        # timeouts a WebSocket-heavy IDE needs.
+        k8s_interactivetools_ingress_annotations: |
+          nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+          nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+          nginx.ingress.kubernetes.io/proxy-body-size: "1G"
       gcp_batch:
         load: galaxy.jobs.runners.gcp_batch:GoogleCloudBatchJobRunner
         workers: 4
@@ -116,7 +193,7 @@ configs:
         # Note: container_image comes from tool requirements via Galaxy's container finder
         galaxy_user_id: 10001
         galaxy_group_id: 10001
-        docker_extra_volumes: "/cvmfs/data.galaxyproject.org:/cvmfs/data.galaxyproject.org:ro,/cvmfs/cloud.galaxyproject.org:/cvmfs/cloud.galaxyproject.org:ro"
+        docker_extra_volumes: '{{ list (include "galaxy.refdata_container_volumes" .) "/cvmfs/cloud.galaxyproject.org:/cvmfs/cloud.galaxyproject.org:ro" | compact | join "," }}'
 
         # custom_vm_image (projects/<gcp_project_id>/global/images/<gcp_batch_vm_image>)
         # is injected by the playbook; update gcp_batch_vm_image to change the image.
@@ -158,9 +235,6 @@ configs:
         id: __SET_METADATA__
       - environment: local
         id: __EXTRACT_DATASET__
-      # Route interactive tools to Kubernetes
-      - environment: local
-        id: interactive_tool.*
       # Route data source tools to Kubernetes
       - environment: local
         id: .*data_source.*
@@ -180,6 +254,10 @@ configs:
         id: map_param_value
       - environment: local
         id: param_value_from_file
+    resources:
+      default: default
+      groups:
+        default: [ processors, mem, walltime, gpus ]
     limits:
       - type: total_walltime
         window: 1  # number in days
@@ -333,15 +411,41 @@ jobs:
         k8s:
           max_accepted_cores: 1
           max_accepted_mem: 4
+          # Kubernetes jobs cannot get a GPU here, so a GPU request must go to
+          # GCP Batch even when its cores and memory would fit on the head node.
+          max_accepted_gpus: 0
+          params:
+            # The chart requests a full core per job core, but the head node only
+            # keeps about one CPU free for Kubernetes jobs once the control plane
+            # and Galaxy's own pods have reserved theirs, so a 1-core job would
+            # take that whole allowance and a second one could never be
+            # scheduled. Request a quarter core instead so several single-core
+            # jobs fit; no CPU limit is set, so each job can still burst to a core.
+            requests_cpu: "{cores * 0.25}"
           scheduling:
             # Helm replaces lists; retain docker from the chart's defaults.
             accept:
               - docker
               - tool_type_user_defined
+              # Interactive tools require this tag (tools rule below): only k8s can
+              # create the Service + Ingress an IT needs, never GCP Batch.
+              - interactive
             prefer:
               - small-job
         gcp_batch:
           runner: gcp_batch
+          # GPU jobs go to gcp_batch_gpu, whose VM image can run GPU containers.
+          max_accepted_gpus: 0
+          rules: &batch_spend_guard
+            - id: rainstone_batch_spend_guard
+              if: "True"
+              execute: |
+                from galaxy.jobs.rules.rainstone_guard import paused
+                from tpv.core.mapper import TryNextDestinationOrWait
+                if paused():
+                    raise TryNextDestinationOrWait(
+                        "Batch spend limit reached; waiting for the limit to change."
+                    )
           scheduling:
             accept:
               - docker
@@ -350,8 +454,49 @@ jobs:
             docker_enabled: "true"
             cores: "{cores}"
             mem: "{mem}"
+            # Without the fallback an unset gpus renders as "None", which the
+            # runner rejects as non-numeric and fails the job.
+            gpus: "{gpus or 0}"
             job_id_prefix: galaxy-batch
+        gcp_batch_gpu:
+          runner: gcp_batch
+          min_accepted_gpus: 1
+          rules: *batch_spend_guard
+          scheduling:
+            accept:
+              - docker
+              - tool_type_user_defined
+          params:
+            docker_enabled: "true"
+            cores: "{cores}"
+            mem: "{mem}"
+            gpus: "{gpus}"
+            job_id_prefix: galaxy-gpu
+            # custom_vm_image is injected by the playbook from
+            # gcp_batch_gpu_vm_image. The default Batch image lacks the NVIDIA
+            # Container Toolkit, so `docker run --gpus all` fails there even
+            # after Batch installs the driver; the GPU image has both built in.
+            install_gpu_drivers: false
       tools:
+        # Pin every interactive tool to the k8s destination: it is the only one that
+        # can create the Service + Ingress an IT needs (it carries the `interactive`
+        # accept tag above; GCP Batch does not). TPV compiles the key as a regex and
+        # matches it from the START of the tool id. A ToolShed-installed tool's id is
+        # <shed>/repos/<owner>/<repo>/<tool>/<version>, so the leading `.*` is what
+        # makes testtoolshed.g2.bx.psu.edu/repos/ksuderman/interactive_tool_vscode/
+        # interactive_tool_vscode/1.105.1 match as well as a bare interactive_tool_x.
+        ".*interactive_tool_.*":
+          params:
+            # What $__galaxy_url__ (GALAXY_URL inside the tool) resolves to for IT
+            # jobs: Galaxy's own nginx Service, reached from inside the cluster. The
+            # public URL is wrong here. On a plain VM it is unset, and on Terra it
+            # points at the Leonardo proxy, which only admits browser sessions.
+            galaxy_infrastructure_url: 'http://{{ include "galaxy.fullname" . }}-nginx:{{ .Values.service.port }}{{ .Values.ingress.path }}'
+          scheduling:
+            require:
+              - interactive
+        toolshed.g2.bx.psu.edu/repos/goeckslab/image_learner/image_learner/.*:
+          gpus: 1
         # TPV matches dynamic tools by type and UUID, not their authored ID.
         "user_defined-.*":
           params:
@@ -364,6 +509,24 @@ jobs:
           # merging them, so re-stating tools.default.rules would shadow the
           # chart's own force_default_container_for_built_in_tools rule
           # (galaxy-helm galaxy/values.yaml) instead of adding to it.
+      users:
+        # Applied to every signed-in user's jobs. User rules run after tool
+        # rules and before destination matching, so the job resource values a
+        # user enters decide both the destination and its size. One rule per
+        # field: a rule's value replaces the field even when it evaluates to
+        # None, so a blank field must not match, and keeps the tool's value.
+        default:
+          rules:
+            - id: job_resource_processors
+              if: bool((resource_params or {}).get("processors"))
+              cores: resource_params["processors"]
+            - id: job_resource_mem
+              if: bool((resource_params or {}).get("mem"))
+              mem: resource_params["mem"]
+            - id: job_resource_gpus
+              # Unlike the integer fields, 0 is a choice here: no GPU.
+              if: (resource_params or {}).get("gpus") not in (None, "")
+              gpus: int(resource_params["gpus"])
 
 # Prepended to the startup command of every Galaxy pod, so the limit is
 # inherited by the Galaxy process and everything it forks.
@@ -390,6 +553,12 @@ extraVolumes:
   - name: webhook-k8s-monitor
     configMap:
       name: galaxy-webhook-k8s-monitor
+  # The playbook creates this Secret only when it deploys Rainstone;
+  # without it the TPV guard admits every Batch job.
+  - name: rainstone-dispatch
+    secret:
+      secretName: rainstone-dispatch
+      optional: true
   # The playbook creates this ConfigMap before Galaxy starts, only when it
   # deploys Rainstone; `optional` keeps Galaxy's pod startable without it.
   - name: webhook-rainstone
@@ -398,6 +567,9 @@ extraVolumes:
       optional: true
 
 extraVolumeMounts:
+  - name: rainstone-dispatch
+    mountPath: /galaxy/server/config/rainstone-dispatch
+    readOnly: true
   - name: static-images
     mountPath: /galaxy/server/static/images
     readOnly: true
@@ -409,6 +581,25 @@ extraVolumeMounts:
     readOnly: true
 
 extraFileMappings:
+  /galaxy/server/config/job_resource_params_conf.xml:
+    applyToWeb: true
+    applyToJob: true
+    applyToWorkflow: true
+    content: |
+      <parameters>
+        <param label="Processors" name="processors" type="integer" optional="true" min="1" max="64" value="" help="Number of processing cores, 'ppn' value (1-64). Leave blank to use default value." />
+        <param label="GPUs" name="gpus" type="select" optional="true" help="Number of NVIDIA L4 GPUs. GCP offers L4 machines with 1, 2, 4 or 8. Leave blank to use default value.">
+          <option value="0">None</option>
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="4">4</option>
+          <option value="8">8</option>
+        </param>
+        <param label="Memory" name="mem" type="integer" optional="true" min="1" max="1024" value="" help="Memory size in gigabytes, 'pmem' value (1-1024). Leave blank to use default value." />
+        <param label="Wall Time" name="walltime" type="text" value="" help="Maximum run time, e.g. 90m, 24h or 2d. Leave blank for the default (24h).">
+          <validator type="regex" message="Use a number with a unit suffix: s, m, h or d (e.g. 24h)">^\s*([0-9]+(\.[0-9]+)?\s*[smhd])?\s*$</validator>
+        </param>
+      </parameters>
   /galaxy/server/static/welcome.html:
     applyToWeb: true
     applyToNginx: true
@@ -439,14 +630,17 @@ extraFileMappings:
           </body>
       </html>
 
-# The VM has four CPUs and each Galaxy job pod requests a whole one, so the
-# handlers' own requests are kept to a scheduling floor rather than a share of
-# the machine. Requests reserve capacity; they do not cap what a handler may
-# use when the node is idle.
+# On a four-CPU / 16 GB VM, leave one CPU and 4 GB for Kubernetes job pods.
+# With one replica of each service and the measured infrastructure requests,
+# these settings plus Rainstone reserve 2.890 CPU / 11.927 GB, leaving at least
+# 0.1 CPU below the ongoing-service budget for infrastructure changes.
+# Requests reserve capacity; local jobs inside the handler can use more, so
+# their concurrency must also fit the VM's available resources.
 webHandlers:
   resources:
     requests:
-      cpu: 0.1
+      cpu: 450m
+      memory: 3.5G
   gunicorn:
     timeout: 900             # 15 minutes!
   startupProbe:
@@ -457,7 +651,8 @@ webHandlers:
 workflowHandlers:
   resources:
     requests:
-      cpu: 0.1
+      cpu: 100m
+      memory: 1.25G
   startupProbe:
     initialDelaySeconds: 60
     periodSeconds: 10
@@ -466,7 +661,8 @@ workflowHandlers:
 jobHandlers:
   resources:
     requests:
-      cpu: 0.1
+      cpu: 325m
+      memory: 1.9G
   startupProbe:
     initialDelaySeconds: 60
     periodSeconds: 10
@@ -475,9 +671,23 @@ jobHandlers:
 nginx:
   resources:
     requests:
-      cpu: 0.05
+      cpu: 25m
+      memory: 32Mi
+
+tusd:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+
+celeryBeat:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 500M
 
 celery:
   resources:
     requests:
-      cpu: 0.05
+      cpu: 25m
+      memory: 650M

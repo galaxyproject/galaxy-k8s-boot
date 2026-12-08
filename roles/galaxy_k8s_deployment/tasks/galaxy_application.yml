@@ -85,45 +85,12 @@
 # As soon as the plugin is deployed, it does a no-op on initdb and allows PostgreSQL
 # to reuse existing data directories.
 
-- name: Deploy CNPG skip-initdb plugin for database restoration
-  kubernetes.core.k8s:
-    state: present
-    kubeconfig: "{{ kubeconfig_path }}"
-    definition: "{{ lookup('template', 'templates/cnpg_skip_initdb_plugin.yaml.j2') }}"
+- name: Prepare the CNPG plugin for Galaxy restoration
+  ansible.builtin.include_tasks: cnpg_restore_plugin.yml
   when: restore_galaxy | bool
 
-- name: Wait for CNPG plugin pod to be ready
-  kubernetes.core.k8s_info:
-    api_version: v1
-    kind: Pod
-    namespace: "{{ cnpg_skip_initdb_namespace }}"
-    label_selectors:
-      - "app=skip-initdb"
-    kubeconfig: "{{ kubeconfig_path }}"
-  register: plugin_pod
-  until:
-    - plugin_pod.resources | length > 0
-    - >-
-      plugin_pod.resources[0].status.conditions | default([])
-      | selectattr('type', 'equalto', 'Ready')
-      | selectattr('status', 'equalto', 'True') | list | length > 0
-  retries: 60
-  delay: 5
-  when: restore_galaxy | bool
-
-- name: Display CNPG plugin status
-  debug:
-    msg: "CNPG skip-initdb plugin deployed. Plugin will skip initdb."
-  when: restore_galaxy | bool
-- name: Ensure CNPG plugin is NOT deployed in fresh install mode
-  kubernetes.core.k8s:
-    state: absent
-    api_version: v1
-    kind: Deployment
-    name: skip-initdb
-    namespace: "{{ cnpg_skip_initdb_namespace }}"
-    kubeconfig: "{{ kubeconfig_path }}"
-  when: not (restore_galaxy | bool)
+# The plugin is selected per Cluster. Leave the shared service available:
+# Rainstone may need it even when Galaxy itself is being installed fresh.
 
 - name: Helm install galaxy-deps
   kubernetes.core.helm:
@@ -230,7 +197,7 @@
           type:
             - masthead
           activate: true
-          icon: fa-tachometer-alt
+          icon: fa-heartbeat
           tooltip: K8s Monitor
           function: >
             window.open(window.location.origin + '{{ monitor_base_path }}', '_blank');
@@ -262,30 +229,34 @@
             window.open(window.location.origin + '{{ rainstone_base_path }}', '_blank');
   when: deploy_rainstone | bool
 
-# - name: Write Galaxy post-install user values
-#   ansible.builtin.copy:
-#     dest: /tmp/galaxy-postinstall-user.yaml
-#     content: |
-#       postInstallJob:
-#         galaxyUser: "{{ galaxy_user }}"
-#     mode: '0644'
-#   delegate_to: localhost
-#   become: false
-#   when: galaxy_user | default('') | length > 0
-#
-# To also wire the file written above into the Helm values, uncomment the
-# `user_file` set line below and insert `user_file` between `profile` and `base`
-# in the returned list. It overrides the profile's galaxyUser, while user-defined
-# mixins (base) come last and still take precedence:
-#   {%- set user_file = ['/tmp/galaxy-postinstall-user.yaml'] if (galaxy_user | default('') | length > 0) else [] -%}
-#   {{ profile + user_file + base }}
-
 - name: Prepare Galaxy values files list
   set_fact:
     _galaxy_values_files: >-
       {%- set base = galaxy_values_files if (galaxy_values_files is defined and galaxy_values_files | length > 0) else ['values/values.yml'] -%}
       {%- set profile = galaxy_import_profile | default([]) -%}
       {{ profile + base }}
+
+# The import hook runs inside Helm install, before galaxy-configs can be read.
+# Resolve its user from the same ordered values files that configure Galaxy;
+# galaxy_user can instead be the Leonardo workspace owner. The chart's defaults
+# do not name a single_user, and the inline values below do not override it.
+- name: Initialize merged Galaxy values
+  ansible.builtin.set_fact:
+    _galaxy_merged_values: {}
+
+- name: Merge Galaxy values files to resolve the import user
+  ansible.builtin.set_fact:
+    _galaxy_merged_values: >-
+      {{ _galaxy_merged_values | combine(lookup('file', item) | from_yaml | default({}, true), recursive=True) }}
+  loop: "{{ _galaxy_values_files }}"
+  no_log: true
+
+- name: Resolve the post-install Galaxy user
+  ansible.builtin.set_fact:
+    _galaxy_postinstall_user: "{{ _galaxy_config.single_user | default('', true) }}"
+  vars:
+    _galaxy_config: >-
+      {{ ((_galaxy_merged_values.configs | default({}, true))['galaxy.yml'] | default({}, true)).galaxy | default({}, true) }}
 
 - name: Display Galaxy values files being used
   debug:
@@ -399,7 +370,9 @@
   ansible.builtin.debug:
     msg: >-
       custom_vm_image ->
-      projects/{{ gcp_batch_vm_image_project if (gcp_batch_vm_image_project | default('') | length > 0) else gcp_project_id }}/global/images/{{ gcp_batch_vm_image }}
+      projects/{{ gcp_batch_vm_image_project if (gcp_batch_vm_image_project | default('') | length > 0) else gcp_project_id }}/global/images/{{ gcp_batch_vm_image }},
+      GPU destination ->
+      projects/{{ gcp_batch_vm_image_project if (gcp_batch_vm_image_project | default('') | length > 0) else gcp_project_id }}/global/images/{{ gcp_batch_gpu_vm_image }}
 # The galaxy.yml key IS galaxy_infrastructure_url (config/__init__.py reads
 # kwargs.get("galaxy_infrastructure_url")); it is NOT infrastructure_url. Empty here means
 # it was omitted from galaxy.yml, so Galaxy keeps its http://localhost:8080 default and
@@ -485,17 +458,27 @@
     update_repo_cache: "{{ not (use_local_chart | default(false) | bool) }}"
     timeout: "20m0s"
     values_files: "{{ lookup('sequence', 'start=0 end=' ~ (_galaxy_values_files|length - 1) ~ ' format=/tmp/galaxy_values_%d.yml', wantlist=True) }}"
-    values: "{{ _helm_values_base | combine(_helm_values_job_limits, recursive=True) | combine(_helm_values_gcp_project if (enable_gcp_batch | default(false) | bool and gcp_project_id | default('') | length > 0) else {}, recursive=True) | combine(_helm_values_gcp_batch if (enable_gcp_batch | default(false) | bool and gcp_batch_region | default('') | length > 0) else {}, recursive=True) | combine(_helm_values_gcp_network if (enable_gcp_batch | default(false) | bool and gcp_batch_network | default('') | length > 0) else {}, recursive=True) | combine(_helm_values_gcp_subnet if (enable_gcp_batch | default(false) | bool and gcp_batch_subnet | default('') | length > 0) else {}, recursive=True) | combine(_helm_values_forwarded_proto if (ingress_use_forwarded_headers | default(false) | bool) else {}, recursive=True) | combine(_helm_values_client_auth if (_ingress_tls_client_ca | default('') | length > 0) else {}, recursive=True) | combine(_helm_values_cnpg_plugin if (restore_galaxy | bool) else {}, recursive=True) }}"
+    values: "{{ _helm_values_base | combine(_helm_values_job_limits, recursive=True) | combine(_helm_values_gcp_project if (enable_gcp_batch | default(false) | bool and gcp_project_id | default('') | length > 0) else {}, recursive=True) | combine(_helm_values_gcp_batch if (enable_gcp_batch | default(false) | bool and gcp_batch_region | default('') | length > 0) else {}, recursive=True) | combine(_helm_values_gcp_network if (enable_gcp_batch | default(false) | bool and gcp_batch_network | default('') | length > 0) else {}, recursive=True) | combine(_helm_values_gcp_subnet if (enable_gcp_batch | default(false) | bool and gcp_batch_subnet | default('') | length > 0) else {}, recursive=True) | combine(_helm_values_forwarded_proto if (ingress_use_forwarded_headers | default(false) | bool) else {}, recursive=True) | combine(_helm_values_client_auth if (_ingress_tls_client_ca | default('') | length > 0) else {}, recursive=True) | combine(_helm_values_cnpg_plugin if (restore_galaxy | bool) else {}, recursive=True) | combine(_helm_values_tls if (galaxy_hostname | default('') | length > 0) else {}, recursive=True) }}"
     set_values: "{{ galaxy_helm_extra_sets | default([]) + _helm_prefix_sets }}"
   vars:
+    _batch_image_path: "projects/{{ gcp_batch_vm_image_project if (gcp_batch_vm_image_project | default('') | length > 0) else gcp_project_id }}/global/images"
     _helm_prefix_sets:
       - value: "ingress.path={{ galaxy_prefix }}"
       - value: "ingress.hosts[0].paths[0].path={{ galaxy_prefix }}"
     _helm_values_base:
+      extraFileMappings:
+        /galaxy/server/lib/galaxy/jobs/rules/rainstone_guard.py:
+          applyToWeb: true
+          applyToJob: true
+          applyToWorkflow: true
+          content: "{{ lookup('file', role_path ~ '/files/rainstone_guard.py') }}"
       # Rebuilding a cluster creates a new Helm release and runs post-install
       # hooks again. Restored databases already contain the profile's imports.
-      # An empty map leaves the values files in control on fresh installations.
-      postInstallJob: "{{ {'enabled': false} if (restore_galaxy | bool) else {} }}"
+      # Single-user imports must target the account Galaxy actually creates.
+      # Multiuser imports keep the profile's explicitly configured account.
+      postInstallJob: >-
+        {{ ({'galaxyUser': _galaxy_postinstall_user} if _galaxy_postinstall_user | length > 0 else {})
+           | combine({'enabled': false} if (restore_galaxy | bool) else {}) }}
       persistence:
         size: "{{ galaxy_persistence_size }}"
       postgresql:
@@ -540,7 +523,14 @@
               service_account_email: "{{ gcp_batch_service_account_email if (gcp_batch_service_account_email | default('') | length > 0) else ('galaxy-batch-runner@' ~ gcp_project_id ~ '.iam.gserviceaccount.com') }}"
               # The image lives in gcp_batch_vm_image_project (the central image project),
               # NOT necessarily gcp_project_id: on Terra the job project has no copy of it.
-              custom_vm_image: "projects/{{ gcp_batch_vm_image_project if (gcp_batch_vm_image_project | default('') | length > 0) else gcp_project_id }}/global/images/{{ gcp_batch_vm_image }}"
+              custom_vm_image: "{{ _batch_image_path }}/{{ gcp_batch_vm_image }}"
+      jobs:
+        rules:
+          tpv_rules_local.yml:
+            destinations:
+              gcp_batch_gpu:
+                params:
+                  custom_vm_image: "{{ _batch_image_path }}/{{ gcp_batch_gpu_vm_image }}"
     # Inject the Batch VPC network/subnet (deep-merges over the runner block in the
     # values files) so Batch VMs join the same project VPC as the Galaxy VM and can
     # reach NFS. Kept as two single-key blocks, each combined only when its value is
@@ -580,6 +570,33 @@
           nginx.ingress.kubernetes.io/auth-tls-secret: "galaxy/{{ ingress_tls_client_ca_secret }}"
           nginx.ingress.kubernetes.io/auth-tls-verify-client: "on"
           nginx.ingress.kubernetes.io/auth-tls-verify-depth: "{{ ingress_tls_client_verify_depth | string }}"
+    # HTTPS at galaxy_hostname, for VMs reached directly (Terra terminates TLS in
+    # Leonardo and never sets this). The Galaxy Ingress names the FQDN and carries a
+    # TLS block that cert-manager fills through the Let's Encrypt ClusterIssuer
+    # (ingress_setup.yml), and Galaxy learns its public URL. ingress-nginx routes by
+    # Host before path, so once the Galaxy Ingress names a host, the per-tool
+    # Ingresses that path-based interactive tools create must name the same host
+    # or their paths are never reached: interactivetools_proxy_host follows the
+    # hostname here, overriding any empty value from a values file (these inline
+    # values are applied after values_files). The client-auth annotations above
+    # then apply to this host rather than to the controller's default server.
+    _helm_values_tls:
+      ingress:
+        annotations:
+          cert-manager.io/cluster-issuer: "{{ letsencrypt_issuer_name }}"
+        hosts:
+          - host: "{{ galaxy_hostname }}"
+            paths:
+              - path: "{{ galaxy_prefix }}"
+        tls:
+          - hosts:
+              - "{{ galaxy_hostname }}"
+            secretName: "{{ tls_secret_name }}"
+      configs:
+        galaxy.yml:
+          galaxy:
+            galaxy_infrastructure_url: "https://{{ galaxy_hostname }}{{ galaxy_prefix }}"
+            interactivetools_proxy_host: "{{ galaxy_hostname }}"
     _helm_values_cnpg_plugin:
       postgresql:
         cluster:
@@ -734,95 +751,3 @@
         KUBECONFIG: "{{ kubeconfig_path }}"
       loop: "{{ galaxy_job_handler_deployments }}"
       changed_when: false
-
-# ============================================================================
-# User-defined tool permissions
-# ============================================================================
-- name: Configure single-user Galaxy UDT permissions
-  ansible.builtin.include_tasks: user_defined_tools.yml
-  when:
-    - deploy_galaxy | default(true) | bool
-    - galaxy_grant_user_defined_tool_permissions | default(true) | bool
-
-# ============================================================================
-# Default user disk quota
-# ============================================================================
-# `enable_quotas` in the Helm values only switches quota enforcement on. The amount
-# itself is a database record with no galaxy.yml equivalent, so it has to be created
-# through the API once Galaxy is serving. Without it the storage dashboard reports
-# "unlimited", which is misleading on a VM backed by a fixed-size disk.
-- name: Configure the default user disk quota
-  vars:
-    # ingress-nginx runs with hostNetwork, so the VM reaches Galaxy on its own port 80.
-    _gxy_api: "http://127.0.0.1{{ galaxy_prefix | regex_replace('/$', '') }}"
-    _pvc_num: "{{ galaxy_persistence_size | regex_replace('^([0-9.]+).*$', '\\1') }}"
-    _pvc_unit: "{{ galaxy_persistence_size | regex_replace('^[0-9.]+\\s*', '') }}"
-    # Galaxy's parser wants GiB/MiB where Kubernetes writes Gi/Mi.
-    _gxy_unit: "{{ _pvc_unit if _pvc_unit.endswith('B') else _pvc_unit ~ 'B' }}"
-    # Single backslash: this is a folded scalar, where YAML leaves backslashes literal
-    # (unlike the double-quoted scalars above, which need `\\s`).
-    _derived_quota: >-
-      {{ ((_pvc_num | float) * (galaxy_user_quota_percent | float) / 100) | round(1) ~ ' ' ~ _gxy_unit
-         if galaxy_persistence_size is match('^[0-9.]+\s*[KMGTP]i?B?$') else '' }}
-    _quota_amount: "{{ galaxy_user_quota | default('', true) | ternary(galaxy_user_quota, _derived_quota) | trim }}"
-    # Evaluated lazily, so referencing the register from an earlier block task is safe.
-    _existing_quota: "{{ (_gxy_quotas.json | default([])) | selectattr('name', 'equalto', galaxy_user_quota_name) | list }}"
-  when:
-    - deploy_galaxy | default(true) | bool
-    - galaxy_set_user_quota | default(true) | bool
-    - _quota_amount | length > 0
-  block:
-    - name: Wait for the Galaxy API before setting the quota
-      ansible.builtin.uri:
-        url: "{{ _gxy_api }}/api/version"
-        timeout: 10
-      register: _gxy_version
-      until: _gxy_version.status | default(0) == 200
-      retries: 30
-      delay: 10
-      changed_when: false
-
-    - name: Look up the existing default user quota
-      ansible.builtin.uri:
-        url: "{{ _gxy_api }}/api/quotas"
-        headers:
-          x-api-key: "{{ galaxy_bootstrap_api_key }}"
-        timeout: 30
-      register: _gxy_quotas
-      changed_when: false
-
-    - name: Create the default user quota
-      ansible.builtin.uri:
-        url: "{{ _gxy_api }}/api/quotas"
-        method: POST
-        headers:
-          x-api-key: "{{ galaxy_bootstrap_api_key }}"
-        body_format: json
-        body:
-          name: "{{ galaxy_user_quota_name }}"
-          description: "Default quota for registered users, managed by galaxy-k8s-boot"
-          amount: "{{ _quota_amount }}"
-          operation: "="
-          default: registered
-        status_code: [200, 201]
-        timeout: 30
-      when: _existing_quota | length == 0
-
-    # Keep an existing quota in step with the current disk size, so relaunching onto a
-    # resized volume does not leave the dashboard reporting the old limit.
-    - name: Update the existing default user quota
-      ansible.builtin.uri:
-        url: "{{ _gxy_api }}/api/quotas/{{ _existing_quota[0].id }}"
-        method: PUT
-        headers:
-          x-api-key: "{{ galaxy_bootstrap_api_key }}"
-        body_format: json
-        body:
-          amount: "{{ _quota_amount }}"
-        status_code: [200, 201, 204]
-        timeout: 30
-      when: _existing_quota | length > 0
-
-    - name: Display the configured quota
-      debug:
-        msg: "Default user disk quota: {{ _quota_amount }} (from {{ 'galaxy_user_quota' if galaxy_user_quota | length > 0 else galaxy_user_quota_percent ~ '% of ' ~ galaxy_persistence_size }})"

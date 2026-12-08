@@ -91,16 +91,48 @@ tools (UDTs) on the existing Kubernetes and GCP Batch destinations. TPV 3.2.1 or
 newer is required; jobs retain the usual resource-based routing and must run in
 containers. This configuration assumes AnVIL's single-user deployment model.
 
-After Galaxy starts, the playbook grants `galaxy_user` a role of type
-`user_tool_execute` (shown as **Custom Tool Execution** in the admin interface).
-It skips the grant when the user already has an active execution role and runs on
-fresh installations, upgrades, and restores independently of post-install imports
-and quota setup. Multiuser instances do not receive an automatic grant.
+After Galaxy, the monitor, and Rainstone are deployed, the playbook grants
+Galaxy's `single_user` (read from the `galaxy-configs` ConfigMap, not
+`galaxy_user`) one role of each user-defined tool type: `user_tool_create`
+(shown as **Custom Tool Creation** in the admin interface) and
+`user_tool_execute` (**Custom Tool Execution**). Galaxy currently enforces only
+the execution role; the creation role is granted so authoring keeps working
+once Galaxy starts checking it. The playbook creates only the roles the user
+does not already hold, so it runs on fresh installations, upgrades, and
+restores independently of post-install imports and quota setup. Multiuser
+instances do not receive an automatic grant. A failed grant is reported as a
+warning and does not fail the playbook.
+
+Galaxy 26.2 restricts the container images a user-defined tool may name. The
+default values allow `quay.io/biocontainers/*` and `quay.io/jupyter/*`; extend
+`configs.galaxy.yml.galaxy.user_defined_tool_allowed_containers` in a later
+values file to allow more. The check runs when a tool is created and again when
+its job starts, so the setting must reach the web, job, and workflow pods.
 
 Set `galaxy_grant_user_defined_tool_permissions=false` to manage permissions
 manually. To disable the feature itself, override
 `configs.galaxy.yml.galaxy.enable_beta_tool_formats` to `false` in a later values
 file. Disabling automatic grants does not revoke an existing role.
+
+## Interactive Tools
+
+Galaxy is ready for path-based Interactive Tools (ITs) by default. `values/values.yml`
+enables `interactivetools_enable`, keeps the entry point map on the shared volume,
+leaves `interactivetools_proxy_host` empty so sessions are served under Galaxy's own
+host and prefix (the layout that works behind Terra's proxy; when `galaxy_hostname`
+is set the playbook fills in the hostname instead), sets the Kubernetes runner's IT
+Ingress options, and routes every tool whose id contains `interactive_tool_`,
+including the long ToolShed ids, to the Kubernetes destination, which carries the
+matching `interactive` tag. GCP Batch cannot run ITs.
+
+No tool is installed by the playbook. Admins install ITs from the ToolShed (for
+example `interactive_tool_vscode`, Visual Studio Code in the browser) or pick them
+up from CVMFS; they appear in the tool panel and run as Kubernetes pods, each with
+its own Ingress under `<prefix>/interactivetool/ep/`. Sessions are stopped from
+User > Active Interactive Tools. Domain-based ITs (`requires_domain="True"`) need
+wildcard DNS and a wildcard certificate and are not supported by this configuration.
+
+To leave ITs out, add `mixins/no-interactive-tools.yml` after the values file.
 
 ## Rainstone Cost Reports
 
