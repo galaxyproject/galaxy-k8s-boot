@@ -1,0 +1,14 @@
+# Run image_learner on CPU in the AnVIL test harness.
+#
+# values.yml routes it to the gcp_batch_gpu destination, but GCP has had no
+# on-demand L4 capacity in us-east4, the harness's region: every VM creation
+# fails with ZONE_RESOURCE_POOL_EXHAUSTED and the job waits until the test
+# times out, because a GPU job never falls back to CPU. On gcp_batch the tool
+# keeps its cores and memory from the shared TPV database and passes.
+# Drop this mixin once L4s can be provisioned reliably in the harness region.
+jobs:
+  rules:
+    tpv_rules_local.yml:
+      tools:
+        toolshed.g2.bx.psu.edu/repos/goeckslab/image_learner/image_learner/.*:
+          gpus: 0
