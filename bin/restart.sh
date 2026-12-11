@@ -15,4 +15,4 @@ bin/launch_vm.sh $SERVER \
 
 
 #--enable-gcp-batch \
-#-f values/values.yml -f values/batch.yml -f values/v25.1-auto.yml -f values/rules.yml -f values/resource-params.yml -f values/probes.yml
+#-f values/values.yml -f values/batch.yml -f values/v25.1-auto.yml -f values/rules.yml -f values/resource-params.yml
