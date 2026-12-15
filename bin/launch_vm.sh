@@ -16,7 +16,7 @@ GALAXY_CHART="cloudve/galaxy"
 # bump it. Setting a value here (or via --galaxy-chart-version) overrides it.
 GALAXY_CHART_VERSION=""
 GALAXY_DEPS_CHART="cloudve/galaxy-deps"
-GALAXY_DEPS_VERSION="1.2.0"
+GALAXY_DEPS_VERSION="1.3.0"
 GIT_BRANCH="anvil"
 GIT_REPO="https://github.com/galaxyproject/galaxy-k8s-boot.git"
 MACHINE_IMAGE="galaxy-k8s-boot-v2026-10-15"

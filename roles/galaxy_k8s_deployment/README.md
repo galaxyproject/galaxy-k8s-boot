@@ -179,7 +179,7 @@ browsers hitting the VM directly.
 ```yaml
 galaxy_chart: cloudve/galaxy
 galaxy_chart_version: "6.8.9"              # Galaxy chart version
-galaxy_deps_version: "1.2.0"               # Galaxy dependencies version
+galaxy_deps_version: "1.3.0"               # Galaxy dependencies version
 galaxy_values_files: ["values/values.yml"] # Path to Galaxy values files
 galaxy_persistence_size: "128Gi"           # Galaxy data volume size
 galaxy_db_password: "galaxydbpassword"     # PostgreSQL password

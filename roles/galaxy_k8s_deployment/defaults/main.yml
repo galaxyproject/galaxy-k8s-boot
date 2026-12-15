@@ -199,7 +199,7 @@ galaxy_prefix: "/galaxy"
 galaxy_chart: cloudve/galaxy
 galaxy_chart_version: "6.9.0"
 galaxy_deps_chart: cloudve/galaxy-deps
-galaxy_deps_version: "1.2.0"
+galaxy_deps_version: "1.3.0"
 
 # Galaxy Helm values files configuration
 # Supports multiple values files that will be merged in order
