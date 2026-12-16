@@ -78,6 +78,16 @@ nfs_mount_options:
   - lock        # Enable NFS locking
   - hard        # Ensure reliable locking
   - actimeo=1
+# Ganesha's metadata cache (MDCACHE) high-water mark. Its default, 100000,
+# is well below the ~300000 files a busy Galaxy keeps on the share
+# (jobs_directory alone passes 100000 in a nightly test run). Past it,
+# Ganesha evicts entries continuously, and an evicted socket or device file
+# cannot be chmod'ed: Ganesha V4.0.8 (still in nfs-ganesha `next`) rebuilds
+# it without its parent handle and the SETATTR fails with EINVAL. Python
+# 3.14's forkserver chmods a socket it has just created in $TMPDIR, so
+# tools such as NanoPlot fail intermittently. Each entry costs roughly 1-2
+# KB of Ganesha memory at the limit.
+nfs_ganesha_mdcache_entries: 1000000
 
 # NFS provisioner identifiers (used for persistent data reuse detection)
 nfs_provisioner_namespace: nfs-provisioner
