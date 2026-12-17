@@ -100,6 +100,7 @@ nfs_size: "139Gi"                          # NFS backing storage size
 nfs_default: false                         # Set as default storage class
 nfs_allow_expansion: true
 nfs_reclaim: Retain
+nfs_ganesha_mdcache_entries: 1000000       # Ganesha metadata cache limit
 ```
 
 ### Kubernetes Storage Configuration
