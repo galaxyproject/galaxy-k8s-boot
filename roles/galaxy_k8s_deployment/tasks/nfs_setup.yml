@@ -1,5 +1,13 @@
 ---
 # NFS Storage Setup Tasks
+- name: Check the NFS server's metadata cache limit
+  ansible.builtin.assert:
+    that: nfs_ganesha_mdcache_entries | string is match('^[1-9][0-9]*$')
+    fail_msg: >-
+      nfs_ganesha_mdcache_entries must be a positive integer, not
+      '{{ nfs_ganesha_mdcache_entries }}'. Ganesha logs anything else as a
+      config syntax error and keeps running.
+
 - name: Stop conflicting host NFS services
   ansible.builtin.systemd:
     name: "{{ item }}"
@@ -35,7 +43,7 @@
         persistentVolumeReclaimPolicy: Retain
         storageClassName: ""
         hostPath:
-          path: /mnt/block_storage
+          path: "{{ block_storage_disk_path }}"
           type: Directory
         claimRef:
           namespace: nfs-provisioner
@@ -99,33 +107,22 @@
         mountOptions: "{{ nfs_mount_options }}"
 
 # The chart offers no way to set Ganesha options. The provisioner writes its
-# config to the backing volume on first start and keeps an existing file
-# after that, adding exports to it, so add the block once the server has
-# written the file and restart the server for it to take effect. A redeploy
-# onto existing storage finds the block already there and does not restart.
-# The chart sets no readiness probe, and the provisioner finishes the config
-# before it starts Ganesha, so an open NFS port is what marks it written.
-- name: Wait for the NFS server pod to start
-  kubernetes.core.k8s_info:
-    kind: Pod
-    name: "{{ nfs_provisioner_pod_name }}"
-    namespace: "{{ nfs_provisioner_namespace }}"
-    kubeconfig: "{{ kubeconfig_path }}"
-    wait: true
-    wait_condition:
-      type: Ready
-      status: "True"
-    wait_timeout: 300
-  register: nfs_server_pod
-
-- name: Wait for the NFS server to serve
+# config to the backing volume before it first starts Ganesha and keeps an
+# existing file after that, adding exports to it, so add the block once the
+# file exists and restart the server for it to take effect. The edit waits
+# only for the file, not for a serving server, so a rerun can still repair
+# a config the server cannot use.
+# A marker on the volume, written before the edit and removed once the
+# restarted server serves, makes a rerun finish a restart an interrupted run
+# left undone. The file's mtime cannot do this: the provisioner rewrites the
+# file whenever it adds an export.
+- name: Wait for the NFS server configuration to be written
   ansible.builtin.wait_for:
-    host: "{{ nfs_server_pod.resources[0].status.podIP }}"
-    port: 2049
+    path: "{{ block_storage_disk_path }}/vfs.conf"
     timeout: 300
 
-- name: Raise the NFS server's metadata cache limit
-  ansible.builtin.blockinfile:
+- name: Check whether the NFS server's metadata cache limit needs changing
+  ansible.builtin.blockinfile: &ganesha_mdcache_block
     path: "{{ block_storage_disk_path }}/vfs.conf"
     marker: "# {mark} galaxy-k8s-boot: metadata cache limit (nfs_ganesha_mdcache_entries)"
     block: |
@@ -133,44 +130,74 @@
       {
       	Entries_HWMark = {{ nfs_ganesha_mdcache_entries }};
       }
-  register: ganesha_mdcache_config
+  check_mode: true
+  register: ganesha_mdcache_check
 
-# The StatefulSet recreates the pod under the same name, and the old one
-# stays Ready through its termination grace period, so wait for a pod with a
-# new UID rather than for the name to disappear.
+- name: Mark the NFS server for a restart
+  ansible.builtin.file:
+    path: "{{ nfs_ganesha_restart_marker }}"
+    state: touch
+    mode: "0644"
+  when: ganesha_mdcache_check is changed
+
+- name: Raise the NFS server's metadata cache limit
+  ansible.builtin.blockinfile: *ganesha_mdcache_block
+
+- name: Check for a pending NFS server restart
+  ansible.builtin.stat:
+    path: "{{ nfs_ganesha_restart_marker }}"
+  register: ganesha_restart_pending
+
 - name: Restart the NFS server to apply its configuration
-  kubernetes.core.k8s:
-    state: absent
-    kind: Pod
-    name: "{{ nfs_provisioner_pod_name }}"
-    namespace: "{{ nfs_provisioner_namespace }}"
-    kubeconfig: "{{ kubeconfig_path }}"
-  when: ganesha_mdcache_config is changed
+  when: ganesha_restart_pending.stat.exists
+  block:
+    - name: Find the current NFS server pod
+      kubernetes.core.k8s_info:
+        kind: Pod
+        name: "{{ nfs_provisioner_pod_name }}"
+        namespace: "{{ nfs_provisioner_namespace }}"
+        kubeconfig: "{{ kubeconfig_path }}"
+      register: nfs_server_pod
 
-- name: Wait for the replacement NFS server pod to start
-  kubernetes.core.k8s_info:
-    kind: Pod
-    name: "{{ nfs_provisioner_pod_name }}"
-    namespace: "{{ nfs_provisioner_namespace }}"
-    kubeconfig: "{{ kubeconfig_path }}"
-  register: nfs_server_pod_restarted
-  until: >-
-    nfs_server_pod_restarted.resources | length > 0
-    and nfs_server_pod_restarted.resources[0].metadata.uid
-        != nfs_server_pod.resources[0].metadata.uid
-    and (nfs_server_pod_restarted.resources[0].status.conditions | default([])
-         | selectattr('type', 'equalto', 'Ready')
-         | selectattr('status', 'equalto', 'True') | list | length > 0)
-  retries: 60
-  delay: 5
-  when: ganesha_mdcache_config is changed
+    - name: Delete the NFS server pod
+      kubernetes.core.k8s:
+        state: absent
+        kind: Pod
+        name: "{{ nfs_provisioner_pod_name }}"
+        namespace: "{{ nfs_provisioner_namespace }}"
+        kubeconfig: "{{ kubeconfig_path }}"
 
-- name: Wait for the restarted NFS server to serve
-  ansible.builtin.wait_for:
-    host: "{{ nfs_server_pod_restarted.resources[0].status.podIP }}"
-    port: 2049
-    timeout: 300
-  when: ganesha_mdcache_config is changed
+    # The StatefulSet recreates the pod under the same name, and the old one
+    # stays Ready through its termination grace period, so wait for a pod
+    # with a new UID rather than for the name to disappear.
+    - name: Wait for the replacement NFS server pod to start
+      kubernetes.core.k8s_info:
+        kind: Pod
+        name: "{{ nfs_provisioner_pod_name }}"
+        namespace: "{{ nfs_provisioner_namespace }}"
+        kubeconfig: "{{ kubeconfig_path }}"
+      register: nfs_server_pod_restarted
+      until: >-
+        nfs_server_pod_restarted.resources | length > 0
+        and nfs_server_pod_restarted.resources[0].metadata.uid
+            not in (nfs_server_pod.resources | map(attribute='metadata.uid') | list)
+        and (nfs_server_pod_restarted.resources[0].status.conditions | default([])
+             | selectattr('type', 'equalto', 'Ready')
+             | selectattr('status', 'equalto', 'True') | list | length > 0)
+      retries: 60
+      delay: 5
+
+    # The chart sets no readiness probe, so Ready does not mean serving.
+    - name: Wait for the restarted NFS server to serve
+      ansible.builtin.wait_for:
+        host: "{{ nfs_server_pod_restarted.resources[0].status.podIP }}"
+        port: 2049
+        timeout: 300
+
+    - name: Clear the NFS server restart marker
+      ansible.builtin.file:
+        path: "{{ nfs_ganesha_restart_marker }}"
+        state: absent
 
 # ============================================================================
 # GCP Batch: Configure NFS LoadBalancer for internal access

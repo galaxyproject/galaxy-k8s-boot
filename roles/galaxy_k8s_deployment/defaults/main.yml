@@ -88,6 +88,8 @@ nfs_mount_options:
 # tools such as NanoPlot fail intermittently. Each entry costs roughly 1-2
 # KB of Ganesha memory at the limit.
 nfs_ganesha_mdcache_entries: 1000000
+# Present while a configuration change awaits an NFS server restart.
+nfs_ganesha_restart_marker: "{{ block_storage_disk_path }}/.galaxy-k8s-boot-restart-pending"
 
 # NFS provisioner identifiers (used for persistent data reuse detection)
 nfs_provisioner_namespace: nfs-provisioner
