@@ -7,6 +7,11 @@
     return_content: true
     timeout: 30
   register: _rainstone_control_users
+  # A restore skips Galaxy's post-install job, so nothing earlier waits for
+  # Galaxy to answer; retry while it is still starting.
+  until: _rainstone_control_users.status | default(0) == 200
+  retries: 30
+  delay: 10
   no_log: true
 
 - name: Require one Galaxy account for collector control
