@@ -1,0 +1,6 @@
+# Diagnostic/rollback override for Galaxy 26.2 cached toolbox loading.
+# Keep the image and tool-delivery settings unchanged for an A/B comparison.
+configs:
+  galaxy.yml:
+    galaxy:
+      use_cached_toolbox: false

@@ -250,3 +250,20 @@ The playbook can set up a Pulsar node instead of Galaxy. The invocation process 
 ```bash
 ansible-playbook -i inventories/vm.ini playbook.yml --extra-vars "application=pulsar" --extra-vars "pulsar_api_key=changeme"
 ```
+
+### Cached toolbox (Galaxy 26.2)
+
+Galaxy loads tools from the cached toolbox, a default of the Galaxy Helm chart
+since 6.9.0. Tool sources come from the published Cloud bundle and from a
+writable local store shared by all Galaxy roles.
+
+The Cloud toolset (`cloud.galaxyproject.org`) is mounted through the CVMFS CSI
+driver, the chart's default (`cloudToolbox.source: cvmfs`), rather than
+downloaded as archives, so tool wrappers and test data are complete as soon as
+Galaxy starts. GCP Batch hosts mount the same repository from the VM image.
+
+If the published bundle is missing or does not match the Galaxy image, Galaxy
+refuses to start with a configuration error. To recover, or to compare, add
+`mixins/eager-toolbox.yml` last in `galaxy_values_files`; it keeps the image
+and tool delivery and switches to eager loading. Changing modes does not
+reverse Galaxy database migrations.
