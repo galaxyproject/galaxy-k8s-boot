@@ -34,6 +34,11 @@ configs:
         workers: 60
       local:
         workers: 12
+    # No total_walltime limit here. Galaxy enforces it by re-reading the
+    # state history of every finished job before each dispatch, so a run of
+    # ~4000 jobs dispatches ever more slowly. An empty list replaces the
+    # one in values.yml, which keeps the limit for real deployments.
+    limits: []
   galaxy.yml:
     galaxy:
       # The stock pool (5+10) is sized for one interactive user, not a CI
