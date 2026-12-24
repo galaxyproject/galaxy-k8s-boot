@@ -34,6 +34,11 @@ configs:
         workers: 60
       local:
         workers: 12
+    # No total_walltime limit here. Galaxy enforces it by re-reading the
+    # state history of every finished job before each dispatch, so a run of
+    # ~4000 jobs dispatches ever more slowly. An empty list replaces the
+    # one in values.yml, which keeps the limit for real deployments.
+    limits: []
   galaxy.yml:
     galaxy:
       # The stock pool (5+10) is sized for one interactive user, not a CI
@@ -60,6 +65,14 @@ configs:
       # Raise both together or neither.
       database_engine_option_pool_size: 20
       database_engine_option_max_overflow: 60
+      # The mulled container resolver caches quay.io's biocontainers
+      # listing for this long, and every job thread that finds it expired
+      # re-lists the namespace (~150 pages) at once. With 60+ threads that
+      # burst times out on quay.io, and Galaxy then runs the job in its
+      # own image instead of the tool's. A test run outlives the default
+      # hour; a day means it lists once. Remove once Galaxy serializes
+      # the refill.
+      mulled_resolution_cache_expire: 86400
 
 # Local-runner jobs execute *inside* the job handler pod, so they draw on
 # that pod's memory allowance rather than the node's directly - which makes
